@@ -17,7 +17,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.12"
+      - name: Check Python syntax
+        run: python -m compileall -q console.py reports.py aws tests
+      - name: Run pytest suite
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check -q "pytest>=9.0,<10.0"
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -v
       - name: Package the commit and smoke-test its Lambda handler
         run: |
-          python3 aws/deploy.py package --output "$RUNNER_TEMP/report-stack.json"
-          python3 aws/deploy.py smoke --template "$RUNNER_TEMP/report-stack.json"
+          python aws/deploy.py package --output "$RUNNER_TEMP/report-stack.json"
+          python aws/deploy.py smoke --template "$RUNNER_TEMP/report-stack.json"
