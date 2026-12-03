@@ -45,7 +45,7 @@ def test_run_provider_and_case_registration_and_retrieval(tmp_path: Path) -> Non
         fetched_run = repo.get_run(run.run_id)
         assert fetched_run == run
         assert fetched_run.status == RunStatus.PENDING
-        assert fetched_run.schema_version == 1
+        assert fetched_run.schema_version == 3
 
         prov = repo.register_provider(
             provider_id="proofline",
@@ -406,7 +406,7 @@ def test_minimal_cli_init_and_run_inspection(
     db_path = tmp_path / "cli_bench.sqlite"
     assert cli_main(["--db", str(db_path), "init", "--sync-cases"]) == 0
     init_out = json.loads(capsys.readouterr().out)
-    assert init_out == {"schema_version": 1, "synced_cases": 8}
+    assert init_out == {"schema_version": 3, "synced_cases": 8}
 
     with closing(connect(db_path)) as conn:
         repo = BenchmarkRepository(conn)

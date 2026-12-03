@@ -1,6 +1,7 @@
-"""Minimal CLI for initializing a benchmark database and inspecting runs."""
+"""CLI for initializing a benchmark database, collecting PR reviews, and exporting results."""
 
 import argparse
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import asdict
 import json
@@ -9,8 +10,11 @@ import sys
 from typing import Any
 
 from benchmark.cases import discover_case_fixtures
+from benchmark.collector import ReviewCollector, export_attempt_results, export_run_results
 from benchmark.db import initialize_database
-from benchmark.errors import BenchmarkError
+from benchmark.errors import BenchmarkError, ValidationError
+from benchmark.github_client import GitHubClient, RestGitHubClient
+from benchmark.models import AttemptStatus, ContextMode
 from benchmark.repository import BenchmarkRepository
 
 
@@ -21,7 +25,7 @@ def _json_default(value: Any) -> Any:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Initialize and inspect benchmark state.")
+    parser = argparse.ArgumentParser(description="Initialize, collect, and export benchmark state.")
     parser.add_argument("--db", type=Path, default=Path("benchmark.sqlite"))
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -32,10 +36,54 @@ def build_parser() -> argparse.ArgumentParser:
 
     inspect_cmd = subparsers.add_parser("inspect-run", help="Inspect one benchmark run.")
     inspect_cmd.add_argument("run_id")
+
+    collect_cmd = subparsers.add_parser(
+        "collect", help="Collect PR review surfaces for one provisioned attempt."
+    )
+    collect_cmd.add_argument("attempt_id")
+    collect_cmd.add_argument("--timeout-seconds", type=float, default=600.0)
+    collect_cmd.add_argument(
+        "--settling-seconds", type=float, default=ReviewCollector.DEFAULT_SETTLING_SECONDS
+    )
+    collect_cmd.add_argument("--poll-interval-seconds", type=float, default=5.0)
+    collect_cmd.add_argument("--max-polls", type=int, default=1)
+    collect_cmd.add_argument("--finalize-attempt", action="store_true")
+
+    export_cmd = subparsers.add_parser(
+        "export", help="Export collected observations and first-response artifacts as deterministic JSON."
+    )
+    target_group = export_cmd.add_mutually_exclusive_group(required=True)
+    target_group.add_argument("--run-id")
+    target_group.add_argument("--attempt-id")
+    export_cmd.add_argument(
+        "--context-mode",
+        choices=[m.value for m in ContextMode],
+        default=None,
+    )
+    export_cmd.add_argument(
+        "--provider",
+        action="append",
+        dest="providers",
+        default=None,
+        help="Optional provider_id filter for --run-id exports (repeatable).",
+    )
+    export_cmd.add_argument(
+        "--exclude-status",
+        action="append",
+        dest="exclude_statuses",
+        choices=[s.value for s in AttemptStatus],
+        default=None,
+        help="Optional attempt status to exclude from --run-id exports (repeatable).",
+    )
+    export_cmd.add_argument("--output", type=Path, default=None)
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    github_factory: Callable[[], GitHubClient] | None = None,
+) -> int:
     args = build_parser().parse_args(argv)
     try:
         with closing(initialize_database(args.db)) as conn:
@@ -61,6 +109,52 @@ def main(argv: list[str] | None = None) -> int:
                         default=_json_default,
                     )
                 )
+            elif args.command == "collect":
+                client = github_factory() if github_factory is not None else RestGitHubClient()
+                collector = ReviewCollector(conn, client)
+                res = collector.collect_until_complete(
+                    args.attempt_id,
+                    timeout_seconds=args.timeout_seconds,
+                    settling_seconds=args.settling_seconds,
+                    poll_interval_seconds=args.poll_interval_seconds,
+                    max_polls=args.max_polls,
+                    finalize_attempt=args.finalize_attempt,
+                )
+                print(
+                    json.dumps(
+                        {
+                            "attempt_id": args.attempt_id,
+                            "collection_status": res.checkpoint.collection_status.value,
+                            "provider_responded": res.provider_responded,
+                            "first_response_captured": res.first_response_captured,
+                            "first_response_artifact_id": res.checkpoint.first_response_artifact_id,
+                            "settling_deadline_at": res.checkpoint.settling_deadline_at,
+                            "new_observations": res.new_observation_count,
+                            "updated_observations": res.updated_observation_count,
+                        },
+                        sort_keys=True,
+                    )
+                )
+            elif args.command == "export":
+                if args.attempt_id is not None:
+                    if args.providers is not None or args.exclude_statuses is not None:
+                        raise ValidationError(
+                            "--provider and --exclude-status can only be used with --run-id."
+                        )
+                    payload = export_attempt_results(conn, args.attempt_id)
+                else:
+                    payload = export_run_results(
+                        conn,
+                        run_id=args.run_id,
+                        context_mode=args.context_mode,
+                        provider_ids=args.providers,
+                        exclude_statuses=args.exclude_statuses,
+                    )
+                rendered = json.dumps(payload, sort_keys=True, indent=2, default=_json_default) + "\n"
+                if args.output is not None:
+                    args.output.write_text(rendered, encoding="utf-8")
+                else:
+                    print(rendered, end="")
     except BenchmarkError as error:
         print(str(error), file=sys.stderr)
         return 1

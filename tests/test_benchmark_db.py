@@ -24,8 +24,8 @@ def test_initialize_database_creates_expected_tables_and_enforces_foreign_keys(
 ) -> None:
     db_path = tmp_path / "bench.sqlite"
     with closing(initialize_database(db_path)) as conn:
-        assert current_schema_version(conn) == 1
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert current_schema_version(conn) == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
         tables = {
@@ -43,6 +43,12 @@ def test_initialize_database_creates_expected_tables_and_enforces_foreign_keys(
             "review_artifacts",
             "findings",
             "grades",
+            "provider_repos",
+            "provisioned_prs",
+            "pr_equivalence_records",
+            "collection_checkpoints",
+            "observed_events",
+            "review_observations",
         }.issubset(tables)
 
         # Direct SQLite insert violating foreign keys must fail.
@@ -201,3 +207,27 @@ def test_operations_on_unmigrated_database_fail_safely(tmp_path: Path) -> None:
         repo = BenchmarkRepository(conn)
         with pytest.raises(DatabaseError, match="not migrated"):
             repo.create_run(config={"batch": "pilot"})
+
+
+def test_provider_repos_rejects_public_repository_in_sqlite_check(tmp_path: Path) -> None:
+    with closing(initialize_database(tmp_path / "private_check.sqlite")) as conn:
+        repo = BenchmarkRepository(conn)
+        run = repo.create_run(config={"batch": "priv"})
+        repo.register_provider(provider_id="p1", name="P1", config={"app_slug": "app1"})
+        repo.register_case(case_id="01", title="Case 1")
+        att = repo.create_attempt(run_id=run.run_id, provider_id="p1", case_id="01")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                """
+                INSERT INTO provider_repos (
+                    repo_id, attempt_id, run_id, provider_id, case_id, context_mode,
+                    owner, repo_name, full_name, base_branch, base_commit, is_private,
+                    lifecycle_state, created_at, updated_at, metadata_json
+                ) VALUES (
+                    'repo_bad', ?, ?, 'p1', '01', 'code_only',
+                    'owner', 'name', 'owner/name', 'main', 'abc', 0,
+                    'created', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '{}'
+                )
+                """,
+                (att.attempt_id, run.run_id),
+            )

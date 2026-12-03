@@ -34,6 +34,17 @@ SAFE_TOKEN_KEYS = frozenset(
     }
 )
 
+_GITHUB_APP_PERMISSION_PATHS = frozenset(
+    {
+        "review_observation.raw_payload.app.permissions",
+        "review_observation.raw_payload.performed_via_github_app.permissions",
+        "$.app.permissions",
+        "$.performed_via_github_app.permissions",
+    }
+)
+
+_GITHUB_APP_PERMISSION_LEVELS = frozenset({"read", "write", "admin"})
+
 SENSITIVE_VALUE_PATTERNS = (
     re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{16,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
@@ -66,6 +77,16 @@ def _is_sensitive_key(key: str) -> bool:
     return "token" in parts or "tokens" in parts or normalized.endswith("token")
 
 
+def _is_allowed_github_app_permission_metadata(*, path: str, key: str, value: Any) -> bool:
+    """Allow GitHub App permission ``secret_scanning_alerts`` only in verified permission metadata."""
+    return (
+        key == "secret_scanning_alerts"
+        and path in _GITHUB_APP_PERMISSION_PATHS
+        and isinstance(value, str)
+        and value in _GITHUB_APP_PERMISSION_LEVELS
+    )
+
+
 def normalize_json_value(value: Any) -> Any:
     """Recursively convert Mapping/tuple containers to plain dict/list values."""
     if isinstance(value, Mapping):
@@ -80,7 +101,11 @@ def assert_no_secrets(value: Any, *, path: str = "$") -> None:
     if isinstance(value, Mapping):
         for raw_key, item in value.items():
             key = _normalize_key(raw_key)
-            if _is_sensitive_key(key):
+            if _is_sensitive_key(key) and not _is_allowed_github_app_permission_metadata(
+                path=path,
+                key=key,
+                value=item,
+            ):
                 raise ValidationError(
                     f"Refusing to persist or fingerprint sensitive key {key!r} at {path}."
                 )

@@ -170,3 +170,70 @@ def test_sanitize_error_message_redacts_secrets_and_preserves_ordinary_text() ->
     assert "https://github.com/org/repo/pull/1" in cleaned
     assert "Basic HTTP 200 mismatch" in cleaned
     assert_no_secrets({"url": "https://github.com/org/repo/pull/1", "note": "Basic HTTP 200 OK"})
+
+
+def test_assert_no_secrets_allows_github_app_secret_scanning_alerts_permission_only() -> None:
+    valid_check_run = {
+        "id": 144412245714,
+        "name": "Greptile Review",
+        "app": {
+            "id": 867647,
+            "slug": "greptile-apps",
+            "permissions": {
+                "checks": "write",
+                "contents": "write",
+                "pull_requests": "write",
+                "secret_scanning_alerts": "read",
+                "vulnerability_alerts": "read",
+            },
+        },
+    }
+    assert_no_secrets(valid_check_run, path="review_observation.raw_payload")
+    assert_no_secrets(valid_check_run)
+
+    # Non-permission contexts and non-permission values must still be rejected.
+    with pytest.raises(ValidationError):
+        assert_no_secrets({"secret_scanning_alerts": "read"})
+    with pytest.raises(ValidationError):
+        assert_no_secrets(
+            {"permissions": {"secret_scanning_alerts": "read"}},
+            path="review_observation.raw_payload",
+        )
+    with pytest.raises(ValidationError):
+        assert_no_secrets(
+            {"app": {"permissions": {"secret_scanning_alerts": "read"}}},
+            path="run.config",
+        )
+    with pytest.raises(ValidationError):
+        assert_no_secrets(
+            {"app": {"permissions": {"secret_scanning_alerts": "ghp_1234567890abcdef1234567890"}}},
+            path="review_observation.raw_payload",
+        )
+    with pytest.raises(ValidationError):
+        assert_no_secrets(
+            {"app": {"permissions": {"secret_scanning_alerts": {"api_key": "value"}}}},
+            path="review_observation.raw_payload",
+        )
+    with pytest.raises(ValidationError):
+        assert_no_secrets(
+            {
+                "app": {
+                    "slug": "greptile-apps",
+                    "webhook_secret": "real-secret-value",
+                    "permissions": {"secret_scanning_alerts": "read"},
+                }
+            },
+            path="review_observation.raw_payload",
+        )
+    with pytest.raises(ValidationError):
+        assert_no_secrets(
+            {
+                "app": {
+                    "permissions": {
+                        "secret_scanning_alerts": "read",
+                        "client_secret": "read",
+                    }
+                }
+            },
+            path="review_observation.raw_payload",
+        )

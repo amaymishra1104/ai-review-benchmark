@@ -49,7 +49,34 @@ python -m compileall -q console.py reports.py aws tests benchmark
 python -m pytest -v -rx
 ```
 
-## Current Limitations (Phase 2)
+All Phase 3A tests run offline against temporary SQLite databases and `FakeGitHubClient` or mocked HTTP transports, with zero live network calls or credentials.
 
-- No GitHub repository/PR provisioning, live provider adapters, webhook collectors, or automated/human grading workflows are implemented yet (reserved for Phases 3–4).
-- `findings` and `grades` tables exist in schema form only; repository methods for grading are deferred to Phase 4.
+## Phase 3A: GitHub Abstraction, Provisioning & Source Equivalence
+
+### GitHub Client Architecture (`benchmark/github_client.py`)
+
+- `GitHubClient` defines a typed protocol for repositories, branches, recursive Git trees, blobs, commit comparisons, PR management, and app installation access checks.
+- `RestGitHubClient` implements paginated REST traversal via RFC 8288 `Link` headers, bounded exponential backoff on `403`/`429` rate limits and `5xx`/transport failures, and explicit error mapping for `401`, `403`, `404`, `409`, `422`, and `429`.
+- `FakeGitHubClient` mirrors GitHub repository/PR/tree/app-access state in memory for deterministic offline testing.
+
+### Authentication Safety
+
+- Tokens are resolved dynamically via `TokenProvider` (defaulting to `GITHUB_TOKEN` or `GH_TOKEN`) and are never written to SQLite, `runs.config`, `providers.config`, `external_ref`, or log/exception strings.
+- Git branch pushes pass ephemeral `AUTHORIZATION: basic ...` headers via `-c http.https://github.com/.extraheader=...` with `GIT_TERMINAL_PROMPT=0` rather than embedding credentials in remote URLs, and all error messages are sanitized.
+
+### Provisioning Lifecycle (`benchmark/provisioner.py`)
+
+- **Per-attempt isolation**: Each `attempt_id` receives a fresh private repository (`provider_repos.attempt_id UNIQUE`). Retries create a new `attempt_id` and therefore a new repository; earlier repositories, PRs, and artifacts are never reused or overwritten.
+- **Repository states**: `created` -> `seeded` -> `awaiting_app_access` (if provider app lacks repo access) -> `pr_opened` -> `collected` -> `archived` (default post-collection state) or `deleted` (requires explicit `confirm=True`), plus `failed`.
+- **Crash recovery**: Interrupted repo creation adopts an existing remote private repo only after verifying its `main` commit and clean-room tree; interrupted PR creation checks `find_pr_by_head` and adopts an existing matching PR instead of opening a duplicate.
+- **Archival vs. deletion**: Archival sets `archived=True` to preserve PR/comment evidence read-only without assuming provider webhooks or billing stop; deletion requires explicit operator confirmation.
+
+### Equivalence Verification (`benchmark/equivalence.py`)
+
+- Verifies recursive Git tree entries (paths, `100644` blob modes, blob SHAs, and raw blob contents) against pinned `upstream/pilot/base` (`README.md`, `console.py`, `migrations/001_initial.sql`, `reports.py`), rejecting extra files, missing files, symlinks, or submodules.
+- Verifies pinned `upstream/pilot/<case_id>` head trees, canonical patch SHA-256 against `cases/<id>/change.patch`, PR title/body SHA-256 hashes, `shared_evidence` eligibility (`04`–`06` only), and cross-provider cohort parity before opening any PR.
+
+## Current Limitations (Phase 3A)
+
+- Provider adapters (CodeRabbit, Greptile, Proofline), PR review collection, first-response cutoff capture, and batch orchestration are deferred to Phase 3B.
+- `findings` and `grades` repository workflows are deferred to Phase 4.
