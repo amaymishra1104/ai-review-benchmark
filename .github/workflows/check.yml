@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check Python syntax
-        run: python -m compileall -q console.py reports.py aws tests
+        run: python -m compileall -q console.py reports.py aws tests benchmark
       - name: Run pytest suite
         run: |
           python -m venv "$RUNNER_TEMP/venv"
